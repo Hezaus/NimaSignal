@@ -6,12 +6,11 @@
 ------------------------
 local IS_FIRING_BIT = 2 ^ 0
 local DESTROYED_BIT = 2 ^ 1
-local RECLAIM_BIT = 2 ^ 2
-local DISCONNECT_ALL_SYNC_BIT = 2 ^ 3
-local DISCONNECT_ALL_YIELD_BIT = 2 ^ 4
-local DISCONNECT_ALL_ONCE_SYNC_BIT = 2 ^ 5
-local DISCONNECT_ALL_ONCE_YIELD_BIT = 2 ^ 6
-local ONCE_BIT = 2 ^ 7
+local DISCONNECT_ALL_SYNC_BIT = 2 ^ 2
+local DISCONNECT_ALL_YIELD_BIT = 2 ^ 3
+local DISCONNECT_ALL_ONCE_SYNC_BIT = 2 ^ 4
+local DISCONNECT_ALL_ONCE_YIELD_BIT = 2 ^ 5
+local ONCE_BIT = 2 ^ 6
 
 local DISCONNECT_BITS = {
   sync = DISCONNECT_ALL_SYNC_BIT,
@@ -105,49 +104,22 @@ local function reset_once(self: { [any]: { [any]: any, [""]: nil } | any }, fiel
 end
 
 ------------------------
--- Types helper
-------------------------
--- type function split_by_prefix(table: type, include_write: boolean)
---   assert(table:is("table"))
---   local public = types.newtable()
---   local private = types.newtable()
-
---   for key, prop in table:properties() do
---     assert(key:is("singleton"))
---     local name = key:value()
---     assert(type(name) == "string")
-
---     local target = name:sub(1, 1) ~= "_" and public or private
---     target:setreadproperty(key, prop.read)
---     if include_write then target:setwriteproperty(key, prop.write) end
---   end
-
---   local result = types.newtable()
---   result:setreadproperty(types.singleton("public"), public)
---   result:setreadproperty(types.singleton("private"), private)
---   return result
--- end
-
--- type function split_class(t: type)
---   return split_by_prefix(t, false)
--- end
-
--- type function split_properties(t: type)
---   return split_by_prefix(t, true)
--- end
-
-------------------------
 -- Module
 ------------------------
+
+--[=[
+@class NimaSignal
+
+A signal implementation for Luau.
+]=]
 local NimaSignal = {}
 NimaSignal.__index = NimaSignal
 
 ------------------------
 -- Module types
 ------------------------
-export type class = typeof(NimaSignal)
 export type self<
-  f = (...any) -> (),
+  f = (...unknown) -> (),
   tf = { [number]: f?, [""]: nil },
   tn = { [number]: number, [""]: nil },
   th = { thread }
@@ -171,7 +143,7 @@ export type self<
   next_wait_threads: th,
 
   _state: number,
-}, class>
+}, typeof(NimaSignal)>
 
 type function signal_dispatch(s: type, f: type)
   assert(s:is("table"))
@@ -182,32 +154,74 @@ type function signal_dispatch(s: type, f: type)
   local signal = types.newtable()
   signal:setreadproperty(types.singleton("Wait"), types.newfunction({ head = { s } }, parameters))
 
-  assert(parameters.head)
-  table.insert(parameters.head, 1, s)
+  local head = parameters.head or {}
+  parameters.head = head
+
+  table.insert(head, 1, s)
   signal:setreadproperty(types.singleton("Fire"), types.newfunction(parameters))
 
   return signal
 end
 
-type signal_instance<f> = {
+type signal_instance<f = (...unknown) -> ()> = {
+  --[=[
+    @within NimaSignal
+    @param listener (a...) -> () -- Listener callback
+    @param is_sync boolean? -- If true, listener runs during Fire on the current thread
+    @return () -> () -- disconnect function
+    Connects a listener to the signal.
+  ]=]
   read Connect: (self: signal_instance<f>, listener: f, is_sync: boolean?) -> () -> (),
+
+  --[=[
+  @within NimaSignal
+  @param listener (...any) -> () -- Listener callback
+  @param is_sync boolean? -- If true, runs on current thread when fired
+  @return () -> () -- disconnect function
+]=]
   read Once: (self: signal_instance<f>, listener: f, is_sync: boolean?) -> () -> (),
+
+  --[=[
+    @within NimaSignal
+    Rebuilds free-slot lists for sync and yield listener arrays to compact sparse holes.
+    Ignored while a dispatch is in progress.
+  ]=]
   read Reclaim: (self: signal_instance<f>) -> (),
+
+  --[=[
+  @within NimaSignal
+  @param to_disconnect { sync?: boolean, yield?: boolean, once_sync?: boolean, once_yield?: boolean }?
+  Clears listener groups specified by `to_disconnect`.
+
+  If called during dispatch, the request is queued and applied after the dispatch completes.
+
+  If `to_disconnect` is nil, all listener groups are cleared.
+]=]
   read DisconnectAll: (
     self: signal_instance<f>,
     to_disconnect: { sync: boolean?, yield: boolean?, once_sync: boolean?, once_yield: boolean? }?
   ) -> (),
+
+  --[=[
+    @within NimaSignal
+    Removes all listeners and clears internal tables.
+
+    If called during dispatch, cleanup is deferred until the dispatch finishes. After destruction the signal table is cleared and its metatable removed.
+  ]=]
   read Destroy: (self: signal_instance<f>) -> (),
 }
-
--- type combined<f> = signal_instance<f> & signal_dispatch<signal_instance<f>, f>
-
-export type Signal<f = (...any) -> ()> = signal_instance<f> & signal_dispatch<signal_instance<f>, f> -- combined<f> | typeof(setmetatable({} :: combined<f>, { __iter = nil :: never }))
+export type Signal<f = (...unknown) -> ()> = signal_instance<f> & signal_dispatch<signal_instance<f>, f>
 
 ------------------------
 -- Module functions
 ------------------------
-function NimaSignal.new(): any
+
+--[=[
+  @within NimaSignal
+  @return self & Signal
+  Creates a new signal instance.
+]=]
+function NimaSignal.new()
   return setmetatable({
     sync = {},
     free_sync = {},
@@ -229,9 +243,16 @@ function NimaSignal.new(): any
     next_wait_threads = {},
 
     _state = 0, -- Use for bitpacking
-  }, NimaSignal) :: any
+  }, NimaSignal) :: self & Signal
 end
 
+--[=[
+  @within NimaSignal
+  @param listener (a...) -> () -- Listener callback
+  @param is_sync boolean? -- If true, listener runs during Fire on the current thread
+  @return () -> () -- disconnect function
+  Connects a listener to the signal.
+]=]
 function NimaSignal.Connect<a...>(
   self: self<(a...) -> ()> | Signal<(a...) -> ()>,
   listener: (a...) -> (),
@@ -277,6 +298,12 @@ function NimaSignal.Connect<a...>(
   end
 end
 
+--[=[
+  @within NimaSignal
+  @param listener (...any) -> () -- Listener callback
+  @param is_sync boolean? -- If true, runs on current thread when fired
+  @return () -> () -- disconnect function
+]=]
 function NimaSignal.Once<a...>(
   self: self<(a...) -> ()> | Signal<(a...) -> ()>,
   listener: (a...) -> (),
@@ -297,15 +324,32 @@ function NimaSignal.Once<a...>(
   end
 end
 
+--[=[
+  @within NimaSignal
+  @return ...any -- values passed to Fire
+]=]
 function NimaSignal.Wait<a...>(self: self<(a...) -> ()> | Signal<(a...) -> ()>): a...
   table.insert((self :: self).wait_threads, coroutine.running())
   return coroutine.yield()
 end
 
-function NimaSignal.Fire<a...>(self: self<(a...) -> ()> | Signal<(a...) -> ()>, ...: a...): ()
-  local state = (self :: self)._state
+--[=[
+  @within NimaSignal
+  @param ...any
+  Dispatches all current listeners:
+    1. sync listeners
+    2. once-sync listeners
+    3. yield listeners
+    4. once-yield listeners
+    5. resumes waiting coroutines
 
-  if state % 2 == 1 then return end
+  Behavior notes:
+  - Listener lists are not mutated during dispatch; connect/disconnects are queued.
+  - Destroy() or DisconnectAll() requests made during dispatch are applied
+  after the dispatch completes.
+]=]
+function NimaSignal.Fire<a...>(self: self<(a...) -> ()> | Signal<(a...) -> ()>, ...: a...): ()
+  if (self :: self)._state % 2 == 1 then return end
 
   local sync, free_sync, to_add_sync, to_remove_sync =
     (self :: self).sync, (self :: self).free_sync, (self :: self).to_add_sync, (self :: self).to_remove_sync
@@ -318,40 +362,9 @@ function NimaSignal.Fire<a...>(self: self<(a...) -> ()> | Signal<(a...) -> ()>, 
 
   (self :: self).once_sync, (self :: self).next_once_sync = next_once_sync, once_sync;
   (self :: self).once_yield, (self :: self).next_once_yield = next_once_yield, once_yield;
-  (self :: self).wait_threads, (self :: self).next_wait_threads = next_wait_threads, wait_threads
+  (self :: self).wait_threads, (self :: self).next_wait_threads = next_wait_threads, wait_threads;
 
-  state = state + ONCE_BIT + IS_FIRING_BIT;
-  (self :: self)._state = state
-
-  if state % (RECLAIM_BIT * 2) >= RECLAIM_BIT then
-    local next_free_sync_slot, next_free_yield_slot = 1, 1
-    local last_sync_index, last_yield_index = 0, 0
-
-    table.clear(free_sync)
-    table.clear(free_yield)
-
-    for index in sync do
-      if index ~= last_sync_index + 1 then
-        for j = last_sync_index + 1, index - 1 do
-          free_sync[next_free_sync_slot] = j
-          next_free_sync_slot += 1
-        end
-      end
-
-      last_sync_index = index
-    end
-
-    for index in yield do
-      if index ~= last_yield_index + 1 then
-        for j = last_yield_index + 1, index - 1 do
-          free_yield[next_free_yield_slot] = j
-          next_free_yield_slot += 1
-        end
-      end
-
-      last_yield_index = index
-    end
-  end
+  (self :: self)._state += ONCE_BIT + IS_FIRING_BIT
 
   type fn = (a...) -> ()
 
@@ -374,6 +387,8 @@ function NimaSignal.Fire<a...>(self: self<(a...) -> ()> | Signal<(a...) -> ()>, 
   for _, thread in wait_threads do
     coroutine.resume(thread, ...)
   end
+
+  local state = (self :: self)._state
 
   if state % (DESTROYED_BIT * 2) >= DESTROYED_BIT then
     setmetatable(self, nil)
@@ -481,11 +496,13 @@ function NimaSignal.Fire<a...>(self: self<(a...) -> ()> | Signal<(a...) -> ()>, 
   (self :: self)._state = state - IS_FIRING_BIT
 end
 
+--[=[
+  @within NimaSignal
+  Rebuilds free-slot lists for sync and yield listener arrays to compact sparse holes.
+  Ignored while a dispatch is in progress.
+]=]
 function NimaSignal.Reclaim<a...>(self: self<(a...) -> ()> | Signal<(a...) -> ()>): ()
-  if has_bit((self :: self)._state, IS_FIRING_BIT) then
-    (self :: self)._state = set_bit((self :: self<(a...) -> ()>)._state, RECLAIM_BIT)
-    return
-  end
+  if has_bit((self :: self)._state, IS_FIRING_BIT) then return end
 
   local sync, free_sync = (self :: self).sync, (self :: self).free_sync
   local yield, free_yield = (self :: self).yield, (self :: self).free_yield
@@ -518,6 +535,15 @@ function NimaSignal.Reclaim<a...>(self: self<(a...) -> ()> | Signal<(a...) -> ()
   end
 end
 
+--[=[
+  @within NimaSignal
+  @param to_disconnect { sync?: boolean, yield?: boolean, once_sync?: boolean, once_yield?: boolean }?
+  Clears listener groups specified by `to_disconnect`.
+
+  If called during dispatch, the request is queued and applied after the dispatch completes.
+
+  If `to_disconnect` is nil, all listener groups are cleared.
+]=]
 function NimaSignal.DisconnectAll<a...>(
   self: self<(a...) -> ()> | Signal<(a...) -> ()>,
   to_disconnect: { sync: boolean?, yield: boolean?, once_sync: boolean?, once_yield: boolean? }?
@@ -543,6 +569,12 @@ function NimaSignal.DisconnectAll<a...>(
   if to_disconnect.once_yield then reset_once(self :: t_any, "once_yield") end
 end
 
+--[=[
+  @within NimaSignal
+  Removes all listeners and clears internal tables.
+
+  If called during dispatch, cleanup is deferred until the dispatch finishes. After destruction the signal table is cleared and its metatable removed.
+]=]
 function NimaSignal.Destroy<a...>(self: self<(a...) -> ()> | Signal<(a...) -> ()>): ()
   local state = (self :: self)._state
 
