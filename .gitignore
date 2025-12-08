@@ -4,6 +4,7 @@ profile.svg
 trace.json
 sourcemap.json
 .vscode
+benches
 *.tmp.luau
 *.rbxl
 *.rblxl

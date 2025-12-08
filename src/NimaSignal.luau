@@ -10,7 +10,8 @@ local DISCONNECT_ALL_SYNC_BIT = 2 ^ 2
 local DISCONNECT_ALL_YIELD_BIT = 2 ^ 3
 local DISCONNECT_ALL_ONCE_SYNC_BIT = 2 ^ 4
 local DISCONNECT_ALL_ONCE_YIELD_BIT = 2 ^ 5
-local ONCE_BIT = 2 ^ 6
+local RECLAIM_BIT = 2 ^ 6
+local ONCE_BIT = 2 ^ 7
 
 local DISCONNECT_BITS = {
   sync = DISCONNECT_ALL_SYNC_BIT,
@@ -493,6 +494,36 @@ function NimaSignal.Fire<a...>(self: self<(a...) -> ()> | Signal<(a...) -> ()>, 
     state -= DISCONNECT_ALL_ONCE_YIELD_BIT
   end
 
+  if state % (RECLAIM_BIT * 2) >= RECLAIM_BIT then
+    local next_free_sync_slot, next_free_yield_slot = 1, 1
+    local last_sync_index, last_yield_index = 0, 0
+
+    table.clear(free_sync)
+    table.clear(free_yield)
+
+    for index in sync do
+      if index ~= last_sync_index + 1 then
+        for j = last_sync_index + 1, index - 1 do
+          free_sync[next_free_sync_slot] = j
+          next_free_sync_slot += 1
+        end
+      end
+
+      last_sync_index = index
+    end
+
+    for index in yield do
+      if index ~= last_yield_index + 1 then
+        for j = last_yield_index + 1, index - 1 do
+          free_yield[next_free_yield_slot] = j
+          next_free_yield_slot += 1
+        end
+      end
+
+      last_yield_index = index
+    end
+  end
+
   (self :: self)._state = state - IS_FIRING_BIT
 end
 
@@ -502,7 +533,11 @@ end
   Ignored while a dispatch is in progress.
 ]=]
 function NimaSignal.Reclaim<a...>(self: self<(a...) -> ()> | Signal<(a...) -> ()>): ()
-  if has_bit((self :: self)._state, IS_FIRING_BIT) then return end
+  if has_bit((self :: self)._state, IS_FIRING_BIT) then
+    if has_bit((self :: self)._state, RECLAIM_BIT) then return end
+    (self :: self)._state = set_bit((self :: self)._state, RECLAIM_BIT)
+    return
+  end
 
   local sync, free_sync = (self :: self).sync, (self :: self).free_sync
   local yield, free_yield = (self :: self).yield, (self :: self).free_yield
