@@ -522,6 +522,8 @@ function NimaSignal.Fire<a...>(self: self<(a...) -> ()> | Signal<(a...) -> ()>, 
 
       last_yield_index = index
     end
+
+    state -= RECLAIM_BIT
   end
 
   (self :: self)._state = state - IS_FIRING_BIT
